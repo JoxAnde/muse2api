@@ -76,6 +76,8 @@ type AccountCredentials struct {
 	Cookies      map[string]string
 	CookieExpiry map[string]int64
 	Version      int64
+	ProxyMode    string
+	ProxyURL     string
 }
 
 type Driver interface {

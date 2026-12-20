@@ -78,7 +78,7 @@ func (s *Server) addAccounts(w http.ResponseWriter, r *http.Request) {
 	}
 	entries := []entry{}
 	if in.Batch != "" {
-		for _, line := range strings.Split(in.Batch, "\n") {
+		for index, line := range strings.Split(in.Batch, "\n") {
 			line = strings.TrimSpace(line)
 			if line == "" || strings.HasPrefix(line, "#") {
 				continue
@@ -87,20 +87,45 @@ func (s *Server) addAccounts(w http.ResponseWriter, r *http.Request) {
 			if head, tail, ok := strings.Cut(line, "|"); ok && !strings.Contains(head, "=") {
 				label, body = strings.TrimSpace(head), tail
 			}
-			if cookies := parseCookies(body); len(cookies) > 0 {
-				entries = append(entries, entry{label: label, cookies: cookies})
+			cookies, err := parseCookies(body)
+			if err != nil {
+				apierr.Write(w, r, apierr.BadRequest(fmt.Sprintf("第 %d 行：%v", index+1, err)))
+				return
 			}
+			if err := requireEssentialCookies(cookies); err != nil {
+				apierr.Write(w, r, apierr.BadRequest(fmt.Sprintf("第 %d 行：%v", index+1, err)))
+				return
+			}
+			entries = append(entries, entry{label: label, cookies: cookies})
 		}
 	}
-	cookies := parseCookies(in.CookieHeader)
-	for k, v := range in.Cookies {
-		cookies[k] = v
+	cookies := map[string]string{}
+	hasCookieInput := strings.TrimSpace(in.CookieHeader) != "" || len(in.Cookies) > 0
+	if strings.TrimSpace(in.CookieHeader) != "" {
+		parsed, err := parseCookies(in.CookieHeader)
+		if err != nil {
+			apierr.Write(w, r, apierr.BadRequest(err.Error()))
+			return
+		}
+		for k, v := range parsed {
+			cookies[k] = v
+		}
 	}
-	if len(cookies) > 0 {
+	for k, v := range in.Cookies {
+		k = strings.TrimSpace(k)
+		if k != "" && strings.TrimSpace(v) != "" {
+			cookies[k] = strings.TrimSpace(v)
+		}
+	}
+	if hasCookieInput {
+		if err := requireEssentialCookies(cookies); err != nil {
+			apierr.Write(w, r, apierr.BadRequest(err.Error()))
+			return
+		}
 		entries = append(entries, entry{in.Label, cookies, in.Expires})
 	}
 	if len(entries) == 0 {
-		apierr.Write(w, r, apierr.BadRequest("未解析到任何 Cookie"))
+		apierr.Write(w, r, apierr.BadRequest("未解析到任何 Cookie：请粘贴 Cookie Header 或 JSON"))
 		return
 	}
 	added := []model.Account{}
@@ -129,31 +154,109 @@ func (s *Server) addAccounts(w http.ResponseWriter, r *http.Request) {
 	sort.Strings(miss)
 	writeJSON(w, 201, map[string]any{"added": added, "count": len(added), "essential_missing": miss, "auto_check": len(added) > 0, "warning": map[bool]string{true: "部分必要 Cookie 缺失，该账号可能无法使用", false: ""}[len(miss) > 0]})
 }
-func parseCookies(text string) map[string]string {
-	out := map[string]string{}
-	text = strings.TrimSpace(text)
-	if strings.HasPrefix(text, "{") {
-		_ = json.Unmarshal([]byte(text), &out)
-		return out
+
+// parseCookies accepts a Cookie header string, a browser-extension JSON array
+// of {name,value,...} objects, or a JSON object of {name:value} pairs. Only the
+// cookies used by the Muse protocol are kept; hatch_native_auth_device is
+// optional, while callers validate hatch_sess/hatch_vml separately.
+func parseCookies(text string) (map[string]string, error) {
+	raw, err := parseCookiePairs(text)
+	if err != nil {
+		return nil, err
 	}
-	for _, part := range strings.FieldsFunc(text, func(r rune) bool { return r == ';' || r == '\n' }) {
-		if k, v, ok := strings.Cut(strings.TrimSpace(part), "="); ok && strings.TrimSpace(k) != "" {
-			out[strings.TrimSpace(k)] = strings.TrimSpace(v)
+	out := map[string]string{}
+	for _, name := range []string{"hatch_sess", "hatch_vml", "hatch_native_auth_device"} {
+		if value := raw[name]; value != "" {
+			out[name] = value
 		}
 	}
-	return out
+	return out, nil
+}
+
+func parseCookiePairs(text string) (map[string]string, error) {
+	text = strings.TrimSpace(strings.TrimPrefix(text, "\ufeff"))
+	if text == "" {
+		return nil, errors.New("未提供 Cookie 内容")
+	}
+	out := map[string]string{}
+	if strings.HasPrefix(text, "[") {
+		var entries []struct {
+			Name  string `json:"name"`
+			Value string `json:"value"`
+		}
+		if err := json.Unmarshal([]byte(text), &entries); err != nil {
+			return nil, fmt.Errorf("Cookie JSON 数组解析失败：%w", err)
+		}
+		for _, entry := range entries {
+			name := strings.TrimSpace(entry.Name)
+			value := strings.TrimSpace(entry.Value)
+			if name != "" && value != "" {
+				out[name] = value
+			}
+		}
+		if len(out) == 0 {
+			return nil, errors.New("Cookie JSON 数组中没有可用的 name/value")
+		}
+		return out, nil
+	}
+	if strings.HasPrefix(text, "{") {
+		var values map[string]string
+		if err := json.Unmarshal([]byte(text), &values); err != nil {
+			return nil, fmt.Errorf("Cookie JSON 对象解析失败：%w", err)
+		}
+		for name, value := range values {
+			name = strings.TrimSpace(name)
+			value = strings.TrimSpace(value)
+			if name != "" && value != "" {
+				out[name] = value
+			}
+		}
+		if len(out) == 0 {
+			return nil, errors.New("Cookie JSON 对象为空")
+		}
+		return out, nil
+	}
+	for _, part := range strings.FieldsFunc(text, func(r rune) bool { return r == ';' || r == '\n' }) {
+		if k, v, ok := strings.Cut(strings.TrimSpace(part), "="); ok {
+			k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+			if k != "" && v != "" {
+				out[k] = v
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("未解析到任何 Cookie：请粘贴 Cookie Header 或 JSON")
+	}
+	return out, nil
+}
+
+func requireEssentialCookies(cookies map[string]string) error {
+	missing := []string{}
+	for _, name := range []string{"hatch_sess", "hatch_vml"} {
+		if strings.TrimSpace(cookies[name]) == "" {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("缺少必要 Cookie：%s", strings.Join(missing, "、"))
+	}
+	return nil
 }
 func (s *Server) patchAccount(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var in struct {
-		Label          *string `json:"label"`
-		Enabled        *bool   `json:"enabled"`
-		MaxConcurrency *int    `json:"max_concurrency"`
+		Label                 *string `json:"label"`
+		Enabled               *bool   `json:"enabled"`
+		StopOnWeeklyExhausted *bool   `json:"stop_on_weekly_exhausted"`
+		MaxConcurrency        *int    `json:"max_concurrency"`
+		ProxyMode             *string `json:"proxy_mode"`
+		ProxyURL              *string `json:"proxy_url"`
 	}
 	if err := decodeJSON(w, r, &in); err != nil {
 		apierr.Write(w, r, err)
 		return
 	}
+	proxyChanged := false
 	a, err := s.store.UpdateAccount(id, func(a *model.Account) error {
 		if in.Label != nil {
 			if strings.TrimSpace(*in.Label) == "" {
@@ -169,11 +272,32 @@ func (s *Server) patchAccount(w http.ResponseWriter, r *http.Request) {
 				a.Status = model.AccountUnknown
 			}
 		}
+		if in.StopOnWeeklyExhausted != nil {
+			a.StopOnWeeklyExhausted = *in.StopOnWeeklyExhausted
+		}
 		if in.MaxConcurrency != nil {
 			if *in.MaxConcurrency < 1 || *in.MaxConcurrency > 32 {
 				return errors.New("并发上限须为 1..32")
 			}
 			a.MaxConcurrency = *in.MaxConcurrency
+		}
+		if in.ProxyMode != nil || in.ProxyURL != nil {
+			mode := a.ProxyMode
+			if in.ProxyMode != nil {
+				mode = *in.ProxyMode
+			}
+			raw := a.ProxyURL
+			if in.ProxyURL != nil {
+				raw = *in.ProxyURL
+			}
+			normalizedMode, normalizedURL, err := model.NormalizeProxySettings(mode, raw)
+			if err != nil {
+				return apierr.BadRequest(err.Error())
+			}
+			if normalizedMode != a.ProxyMode || normalizedURL != a.ProxyURL {
+				proxyChanged = true
+			}
+			a.ProxyMode, a.ProxyURL = normalizedMode, normalizedURL
 		}
 		return nil
 	})
@@ -185,10 +309,10 @@ func (s *Server) patchAccount(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, err)
 		return
 	}
-	if in.Enabled != nil && !*in.Enabled {
+	if (in.Enabled != nil && !*in.Enabled) || proxyChanged {
 		// A disabled account must not keep a live gateway connection (and its
-		// VM) around. The bulk path already did this; the single PATCH path
-		// previously leaked it.
+		// VM) around. A proxy change must also rebuild the client so the next
+		// turn routes through the new proxy instead of reusing the old pool.
 		s.invalidateAccount(id)
 	}
 	s.pool.Wake()
@@ -268,12 +392,29 @@ func (s *Server) updateCookies(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, err)
 		return
 	}
-	cookies := parseCookies(in.CookieHeader)
+	cookies := map[string]string{}
+	if strings.TrimSpace(in.CookieHeader) != "" {
+		parsed, err := parseCookies(in.CookieHeader)
+		if err != nil {
+			apierr.Write(w, r, apierr.BadRequest(err.Error()))
+			return
+		}
+		for k, v := range parsed {
+			cookies[k] = v
+		}
+	}
 	for k, v := range in.Cookies {
-		cookies[k] = v
+		k = strings.TrimSpace(k)
+		if k != "" && strings.TrimSpace(v) != "" {
+			cookies[k] = strings.TrimSpace(v)
+		}
 	}
 	if len(cookies) == 0 {
-		apierr.Write(w, r, apierr.BadRequest("未解析到 Cookie"))
+		apierr.Write(w, r, apierr.BadRequest("未解析到 Cookie：请粘贴 Cookie Header 或 JSON"))
+		return
+	}
+	if err := requireEssentialCookies(cookies); err != nil {
+		apierr.Write(w, r, apierr.BadRequest(err.Error()))
 		return
 	}
 	a, err := s.store.UpdateAccount(r.PathValue("id"), func(a *model.Account) error {
@@ -424,6 +565,10 @@ func (s *Server) quota(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := s.store.UpdateAccount(account.ID, func(a *model.Account) error { a.Quota = quota; return nil }); err != nil {
 		s.log.Warn("quota persist failed", "account", account.ID, "error", err)
+	} else {
+		// Quota changes eligibility (weekly exhaustion / recovery), so refresh
+		// the scheduler snapshot immediately.
+		s.pool.Wake()
 	}
 	writeJSON(w, http.StatusOK, quota)
 }

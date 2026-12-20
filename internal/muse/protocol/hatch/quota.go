@@ -210,6 +210,7 @@ func quotaFromSubscription(subscription map[string]any) (*model.Quota, error) {
 		quota.Plan = asString(tier["tierId"])
 	}
 	quota.WeeklyReset = asString(subscription["statusSubtitle"])
+	quota.WeeklyResetsAt = int64(asFloat(usage["resetsAt"]))
 	quota.WeeklyUsedPct = asFloat(usage["percentUsed"])
 	if total := asFloat(subscription["topupTotal"]); total > 0 {
 		balance := asFloat(subscription["topupBalance"])

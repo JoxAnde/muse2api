@@ -34,6 +34,9 @@ func TestParseFlightSubscription(t *testing.T) {
 	if quota.WeeklyReset != "每周限额将在 10月31日重置" {
 		t.Fatalf("reset = %q", quota.WeeklyReset)
 	}
+	if quota.WeeklyResetsAt != 1793467985 {
+		t.Fatalf("reset timestamp = %d", quota.WeeklyResetsAt)
+	}
 	if quota.ExtraUsedPct == nil || *quota.ExtraUsedPct != 0 {
 		t.Fatalf("extra used = %v", quota.ExtraUsedPct)
 	}

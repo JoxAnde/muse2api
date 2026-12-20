@@ -507,10 +507,17 @@ func (c *Client) downloadURLToFile(ctx context.Context, credentials map[string]s
 		return "", "", err
 	}
 	request.Header.Set("User-Agent", chromeUserAgent)
-	if len(credentials) > 0 {
+	// Only send account cookies to muse.ai and its subdomains. Media URLs can
+	// point at third-party/object-storage hosts; leaking hatch_sess there is
+	// both a credential leak and can break signed URL requests.
+	if len(credentials) > 0 && isMuseHost(request.URL.Hostname()) {
 		request.Header.Set("Cookie", cookieHeader(credentials))
 	}
-	response, err := refimage.NewPublicHTTPClient(30 * time.Minute).Do(request)
+	var mediaProxy func(*http.Request) (*url.URL, error)
+	if transport, ok := c.httpClient.Transport.(*http.Transport); ok {
+		mediaProxy = transport.Proxy
+	}
+	response, err := refimage.NewPublicHTTPClientWithProxy(30*time.Minute, mediaProxy).Do(request)
 	if err != nil {
 		return "", "", err
 	}
@@ -538,6 +545,12 @@ func (c *Client) downloadURLToFile(ctx context.Context, credentials map[string]s
 		return "", "", copyErr
 	}
 	return name, response.Header.Get("Content-Type"), nil
+}
+
+// isMuseHost reports whether host is muse.ai or one of its subdomains.
+func isMuseHost(host string) bool {
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	return host == "muse.ai" || strings.HasSuffix(host, ".muse.ai")
 }
 
 type limitedWriter struct {

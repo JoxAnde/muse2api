@@ -34,4 +34,3 @@ func Protocol() []Capability {
 		{ID: "muse-session", Alias: "session", UpstreamModel: "muse.ai/api/session", Features: []string{"validate", "renew", "cookie_sync", "vm_wake"}, Status: Verified, LastVerified: protocolVerifiedAt, Reason: "HTTP Session/VM 唤醒链路已验证"},
 	}
 }
-

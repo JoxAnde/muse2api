@@ -60,24 +60,17 @@ func main() {
 		os.Exit(1)
 	}
 	wsDialer := &websocket.Dialer{HandshakeTimeout: 20 * time.Second, Proxy: http.ProxyFromEnvironment}
-	if cfg.ProxyURL != "" {
-		proxyURL, proxyErr := url.Parse(cfg.ProxyURL)
-		if proxyErr != nil {
-			logger.Error("代理地址无效", "error", proxyErr)
-			os.Exit(1)
-		}
-		wsDialer.Proxy = http.ProxyURL(proxyURL)
-	}
 	driver := hatch.NewDriver(hatch.DriverConfig{
-		SiteURL:       site,
-		WSDialer:      wsDialer,
-		MediaDir:      cfg.MediaDir(),
-		PublicBase:    cfg.PublicBase,
-		ChatTimeout:   cfg.ChatTimeout,
-		ImageTimeout:  cfg.ImageTimeout,
-		VideoTimeout:  cfg.VideoTimeout,
-		MaxMediaBytes: cfg.MaxMediaBytes,
-		HTTPClient:    httpClient,
+		SiteURL:         site,
+		WSDialer:        wsDialer,
+		MediaDir:        cfg.MediaDir(),
+		PublicBase:      cfg.PublicBase,
+		ChatTimeout:     cfg.ChatTimeout,
+		ImageTimeout:    cfg.ImageTimeout,
+		VideoTimeout:    cfg.VideoTimeout,
+		MaxMediaBytes:   cfg.MaxMediaBytes,
+		HTTPClient:      httpClient,
+		DefaultProxyURL: cfg.ProxyURL,
 	}, store)
 	generationProtocol := "hatch-noise-protocol"
 	app := server.New(cfg, store, driver, logger)
@@ -110,22 +103,15 @@ func main() {
 	}
 }
 
-// upstreamHTTPClient applies MUSE2API_PROXY to every upstream HTTP call
-// (bootstrap, session checks, media fallback and quota discovery). Before this
-// helper the option was parsed and validated but never used.
+// upstreamHTTPClient builds the base HTTP client. The driver clones it per
+// account proxy route (default/direct/custom) so connection pools stay isolated
+// and the global MUSE2API_PROXY remains the default route.
 func upstreamHTTPClient(cfg config.Config) (*http.Client, error) {
 	transport, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		return &http.Client{Timeout: 30 * time.Second}, nil
 	}
 	cloned := transport.Clone()
-	if cfg.ProxyURL != "" {
-		proxyURL, err := url.Parse(cfg.ProxyURL)
-		if err != nil {
-			return nil, err
-		}
-		cloned.Proxy = http.ProxyURL(proxyURL)
-	}
 	timeout := cfg.HTTPTimeout
 	if timeout < 30*time.Second {
 		timeout = 30 * time.Second

@@ -11,7 +11,7 @@ import (
 )
 
 func (s *Store) ListAccounts() []model.Account {
-	rows, err := s.db.Query(`SELECT id, label, status, enabled, essential_ok, cookie_count, created_at,
+	rows, err := s.db.Query(`SELECT id, label, status, enabled, stop_on_weekly_exhausted, proxy_mode, proxy_url, essential_ok, cookie_count, created_at,
 last_used, last_checked, last_keepalive, use_count, expires_at, expiry_estimated,
 last_error, note, max_concurrency, failure_count, cooldown_until, credentials_version, quota_json, ok, synced_at FROM accounts`)
 	if err != nil {
@@ -38,7 +38,7 @@ last_error, note, max_concurrency, failure_count, cooldown_until, credentials_ve
 }
 
 func (s *Store) GetAccount(id string) (model.Account, error) {
-	row := s.db.QueryRow(`SELECT id, label, status, enabled, essential_ok, cookie_count, created_at,
+	row := s.db.QueryRow(`SELECT id, label, status, enabled, stop_on_weekly_exhausted, proxy_mode, proxy_url, essential_ok, cookie_count, created_at,
 last_used, last_checked, last_keepalive, use_count, expires_at, expiry_estimated,
 last_error, note, max_concurrency, failure_count, cooldown_until, credentials_version, quota_json, ok, synced_at FROM accounts WHERE id = ?`, id)
 	a, err := scanAccount(row)
@@ -60,7 +60,7 @@ func (s *Store) AddAccount(label string, cookies map[string]string, expires map[
 		return model.Account{}, errors.New("cookies required")
 	}
 	now := time.Now().Unix()
-	a := model.Account{ID: randomID(6), Label: label, Cookies: cloneStrings(cookies), CookieExpiry: cloneInt64s(expires), Enabled: true, CreatedAt: now, MaxConcurrency: 1, Status: model.AccountUnknown}
+	a := model.Account{ID: randomID(6), Label: label, Cookies: cloneStrings(cookies), CookieExpiry: cloneInt64s(expires), Enabled: true, ProxyMode: model.ProxyModeDefault, CreatedAt: now, MaxConcurrency: 1, Status: model.AccountUnknown}
 	if a.Label == "" {
 		a.Label = a.ID
 	}
@@ -149,11 +149,11 @@ func (s *Store) insertAccountTx(tx *sql.Tx, a model.Account) error {
 		return err
 	}
 	ok := nullableBool(a.OK)
-	if _, err := tx.Exec(`INSERT INTO accounts(id, label, status, enabled, essential_ok, cookie_count,
+	if _, err := tx.Exec(`INSERT INTO accounts(id, label, status, enabled, stop_on_weekly_exhausted, proxy_mode, proxy_url, essential_ok, cookie_count,
 created_at, last_used, last_checked, last_keepalive, use_count, expires_at, expiry_estimated,
 last_error, note, max_concurrency, failure_count, cooldown_until, credentials_version, quota_json, ok, synced_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.ID, a.Label, string(a.Status), boolInt(a.Enabled), boolInt(a.EssentialOK), a.CookieCount,
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.ID, a.Label, string(a.Status), boolInt(a.Enabled), boolInt(a.StopOnWeeklyExhausted), a.ProxyMode, a.ProxyURL, boolInt(a.EssentialOK), a.CookieCount,
 		a.CreatedAt, a.LastUsed, a.LastChecked, a.LastKeepalive, a.UseCount, a.ExpiresAt, boolInt(a.ExpiryEstimated),
 		a.LastError, a.Note, a.MaxConcurrency, a.FailureCount, a.CooldownUntil, a.CredentialsVersion, quota, ok, a.SyncedAt); err != nil {
 		return err
@@ -166,10 +166,10 @@ func (s *Store) updateAccountTx(tx *sql.Tx, a model.Account) error {
 	if err != nil {
 		return err
 	}
-	res, err := tx.Exec(`UPDATE accounts SET label = ?, status = ?, enabled = ?, essential_ok = ?, cookie_count = ?,
+	res, err := tx.Exec(`UPDATE accounts SET label = ?, status = ?, enabled = ?, stop_on_weekly_exhausted = ?, proxy_mode = ?, proxy_url = ?, essential_ok = ?, cookie_count = ?,
 last_used = ?, last_checked = ?, last_keepalive = ?, use_count = ?, expires_at = ?, expiry_estimated = ?,
 last_error = ?, note = ?, max_concurrency = ?, failure_count = ?, cooldown_until = ?, credentials_version = ?, quota_json = ?, ok = ?, synced_at = ? WHERE id = ?`,
-		a.Label, string(a.Status), boolInt(a.Enabled), boolInt(a.EssentialOK), a.CookieCount,
+		a.Label, string(a.Status), boolInt(a.Enabled), boolInt(a.StopOnWeeklyExhausted), a.ProxyMode, a.ProxyURL, boolInt(a.EssentialOK), a.CookieCount,
 		a.LastUsed, a.LastChecked, a.LastKeepalive, a.UseCount, a.ExpiresAt, boolInt(a.ExpiryEstimated),
 		a.LastError, a.Note, a.MaxConcurrency, a.FailureCount, a.CooldownUntil, a.CredentialsVersion, quota, nullableBool(a.OK), a.SyncedAt, a.ID)
 	if err != nil {
@@ -238,15 +238,16 @@ type rowScanner interface {
 func scanAccount(row rowScanner) (model.Account, error) {
 	var a model.Account
 	var status, quota string
-	var enabled, essential, estimated int
+	var enabled, stopWeekly, essential, estimated int
 	var ok sql.NullInt64
-	if err := row.Scan(&a.ID, &a.Label, &status, &enabled, &essential, &a.CookieCount,
+	if err := row.Scan(&a.ID, &a.Label, &status, &enabled, &stopWeekly, &a.ProxyMode, &a.ProxyURL, &essential, &a.CookieCount,
 		&a.CreatedAt, &a.LastUsed, &a.LastChecked, &a.LastKeepalive, &a.UseCount,
 		&a.ExpiresAt, &estimated, &a.LastError, &a.Note, &a.MaxConcurrency, &a.FailureCount, &a.CooldownUntil, &a.CredentialsVersion, &quota, &ok, &a.SyncedAt); err != nil {
 		return model.Account{}, err
 	}
 	a.Status = model.AccountStatus(status)
 	a.Enabled = enabled != 0
+	a.StopOnWeeklyExhausted = stopWeekly != 0
 	a.EssentialOK = essential != 0
 	a.ExpiryEstimated = estimated != 0
 	if quota != "" {
@@ -289,6 +290,10 @@ func boolInt(v bool) int {
 // ---------------------------------------------------------------------------
 
 func normalizeAccount(a *model.Account) {
+	a.ProxyMode = model.NormalizeProxyMode(a.ProxyMode)
+	if a.ProxyMode != model.ProxyModeCustom {
+		a.ProxyURL = ""
+	}
 	a.CookieCount = len(a.Cookies)
 	a.EssentialOK = a.Cookies["hatch_sess"] != "" && a.Cookies["hatch_vml"] != ""
 	if a.MaxConcurrency <= 0 {

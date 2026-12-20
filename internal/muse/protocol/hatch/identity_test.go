@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"muse2api/internal/model"
+	"muse2api/internal/muse/protocol"
 )
 
 var errAccountNotFound = errors.New("account not found")
@@ -67,14 +68,16 @@ func (s *stubStore) UpdateAccount(id string, mutate func(*model.Account) error) 
 
 func TestDriverClientIsolation(t *testing.T) {
 	driver := NewDriver(DriverConfig{SiteURL: mustSiteURL(t)}, &stubStore{accounts: map[string]model.Account{}})
-	first := driver.clientFor("account-a")
-	if first == nil {
-		t.Fatal("nil client")
+	first, err := driver.clientFor(protocol.AccountCredentials{ID: "account-a"})
+	if err != nil || first == nil {
+		t.Fatalf("nil client: %v", err)
 	}
-	if driver.clientFor("account-a") != first {
+	again, err := driver.clientFor(protocol.AccountCredentials{ID: "account-a"})
+	if err != nil || again != first {
 		t.Fatal("same account got a different client")
 	}
-	if driver.clientFor("account-b") == first {
+	other, err := driver.clientFor(protocol.AccountCredentials{ID: "account-b"})
+	if err != nil || other == first {
 		t.Fatal("different accounts shared one client")
 	}
 	driver.Close()

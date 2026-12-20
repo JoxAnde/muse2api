@@ -12,6 +12,7 @@ const account: Account = {
   essential_ok: true,
   status: 'active',
   enabled: true,
+  stop_on_weekly_exhausted: false,
   created_at: 1_700_000_000,
   use_count: 2,
   expires_estimated: false,
@@ -46,6 +47,58 @@ describe('Accounts page', () => {
     await userEvent.click(screen.getByRole('button', { name: '检测' }))
     expect(await screen.findByText('会话有效')).toBeInTheDocument()
     expect(fetchMock.mock.calls.some(([input, init]) => String(input).endsWith('/admin/accounts/acc_1/test') && init?.method === 'POST')).toBe(true)
+  })
+
+
+  it('toggles weekly quota auto-stop per account', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url.endsWith('/admin/accounts/acc_1') && init?.method === 'PATCH') {
+        return json({ ...account, stop_on_weekly_exhausted: true })
+      }
+      if (url.endsWith('/admin/accounts')) {
+        return json({ accounts: [account], stats: { total: 1, active: 1 } })
+      }
+      return json({})
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: 0 } } })
+    render(<QueryClientProvider client={client}><Accounts /></QueryClientProvider>)
+
+    const toggle = await screen.findByRole('checkbox', { name: '周额度用尽后自动停号' })
+    expect(toggle).not.toBeChecked()
+    await userEvent.click(toggle)
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([input, init]) => String(input).endsWith('/admin/accounts/acc_1') && init?.method === 'PATCH')
+      expect(call).toBeTruthy()
+      expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({ stop_on_weekly_exhausted: true })
+    })
+  })
+
+  it('saves per-account proxy mode and custom URL via PATCH', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url.endsWith('/admin/accounts/acc_1') && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>
+        return json({ ...account, proxy_mode: body.proxy_mode, proxy_url: body.proxy_url })
+      }
+      if (url.endsWith('/admin/accounts')) {
+        return json({ accounts: [account], stats: { total: 1, active: 1 } })
+      }
+      return json({})
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: 0 } } })
+    render(<QueryClientProvider client={client}><Accounts /></QueryClientProvider>)
+
+    const mode = await screen.findByLabelText('代理模式')
+    expect(mode).toHaveValue('default')
+    await userEvent.selectOptions(mode, 'custom')
+    await userEvent.type(screen.getByLabelText('代理 URL'), 'socks5://user:pass@127.0.0.1:1080')
+    await userEvent.click(screen.getByRole('button', { name: '保存代理' }))
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([input, init]) => String(input).endsWith('/admin/accounts/acc_1') && init?.method === 'PATCH')
+      expect(call).toBeTruthy()
+      expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({ proxy_mode: 'custom', proxy_url: 'socks5://user:pass@127.0.0.1:1080' })
+    })
   })
 
   it('stops the background poll when the imported account settles', async () => {

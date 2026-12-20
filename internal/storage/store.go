@@ -144,6 +144,9 @@ CREATE TABLE IF NOT EXISTS accounts (
   label TEXT NOT NULL,
   status TEXT NOT NULL,
   enabled INTEGER NOT NULL,
+  stop_on_weekly_exhausted INTEGER NOT NULL DEFAULT 0,
+  proxy_mode TEXT NOT NULL DEFAULT 'default',
+  proxy_url TEXT NOT NULL DEFAULT '',
   essential_ok INTEGER NOT NULL,
   cookie_count INTEGER NOT NULL,
   created_at INTEGER NOT NULL,
@@ -237,6 +240,9 @@ CREATE INDEX IF NOT EXISTS idx_media_created ON media(created_at DESC);
 	// Add columns introduced after the first SQLite schema version. SQLite
 	// has no IF NOT EXISTS for ADD COLUMN, so inspect the table first.
 	accountColumns := []struct{ name, ddl string }{
+		{"stop_on_weekly_exhausted", `ALTER TABLE accounts ADD COLUMN stop_on_weekly_exhausted INTEGER NOT NULL DEFAULT 0`},
+		{"proxy_mode", `ALTER TABLE accounts ADD COLUMN proxy_mode TEXT NOT NULL DEFAULT 'default'`},
+		{"proxy_url", `ALTER TABLE accounts ADD COLUMN proxy_url TEXT NOT NULL DEFAULT ''`},
 		{"failure_count", `ALTER TABLE accounts ADD COLUMN failure_count INTEGER NOT NULL DEFAULT 0`},
 		{"cooldown_until", `ALTER TABLE accounts ADD COLUMN cooldown_until INTEGER NOT NULL DEFAULT 0`},
 		{"credentials_version", `ALTER TABLE accounts ADD COLUMN credentials_version INTEGER NOT NULL DEFAULT 0`},

@@ -32,16 +32,17 @@ type AccountStore interface {
 
 // DriverConfig configures the pure-protocol driver.
 type DriverConfig struct {
-	SiteURL       *url.URL
-	WSURL         string
-	MediaDir      string
-	PublicBase    string
-	ChatTimeout   time.Duration
-	ImageTimeout  time.Duration
-	VideoTimeout  time.Duration
-	MaxMediaBytes int64
-	HTTPClient    *http.Client
-	WSDialer      *websocket.Dialer
+	SiteURL         *url.URL
+	WSURL           string
+	MediaDir        string
+	PublicBase      string
+	ChatTimeout     time.Duration
+	ImageTimeout    time.Duration
+	VideoTimeout    time.Duration
+	MaxMediaBytes   int64
+	HTTPClient      *http.Client
+	WSDialer        *websocket.Dialer
+	DefaultProxyURL string
 }
 
 // Driver implements protocol.Driver over the Noise/protobuf gateway.
@@ -53,8 +54,11 @@ type Driver struct {
 	// serialized conversation) isolated. The scheduler already caps
 	// per-account concurrency, so a shared client would silently run one
 	// account's turn on another account's connection.
-	clientsMu sync.Mutex
-	clients   map[string]*Client
+	clientsMu       sync.Mutex
+	clients         map[string]*Client
+	clientProxyKeys map[string]string
+	httpClients     map[string]*http.Client
+	wsDialers       map[string]*websocket.Dialer
 }
 
 func NewDriver(cfg DriverConfig, store AccountStore) *Driver {
@@ -73,28 +77,82 @@ func NewDriver(cfg DriverConfig, store AccountStore) *Driver {
 	if cfg.MaxMediaBytes <= 0 {
 		cfg.MaxMediaBytes = 512 << 20
 	}
-	return &Driver{cfg: cfg, store: store, clients: map[string]*Client{}}
+	return &Driver{
+		cfg:             cfg,
+		store:           store,
+		clients:         map[string]*Client{},
+		clientProxyKeys: map[string]string{},
+		httpClients:     map[string]*http.Client{},
+		wsDialers:       map[string]*websocket.Dialer{},
+	}
 }
 
-// clientFor returns the per-account protocol client, creating it on first use.
-func (d *Driver) clientFor(accountID string) *Client {
-	d.clientsMu.Lock()
-	defer d.clientsMu.Unlock()
-	if client := d.clients[accountID]; client != nil {
-		return client
+// proxySpecFor resolves the account's proxy route. Admin callers construct
+// credentials with only ID/cookies, so fall back to loading the account from
+// storage when the proxy fields were not prefilled.
+func (d *Driver) proxySpecFor(creds protocol.AccountCredentials) (proxySpec, error) {
+	mode, raw := creds.ProxyMode, creds.ProxyURL
+	if creds.ID != "" && mode == "" {
+		if account, err := d.store.GetAccount(creds.ID); err == nil {
+			mode, raw = account.ProxyMode, account.ProxyURL
+		}
 	}
-	client := NewClientWithWSURL(d.cfg.SiteURL, d.cfg.HTTPClient, d.cfg.WSURL)
-	client.SetWSDialer(d.cfg.WSDialer)
-	d.clients[accountID] = client
-	return client
+	return resolveProxySpec(mode, raw, d.cfg.DefaultProxyURL)
+}
+
+// profileLocked returns the cached HTTP client and WebSocket dialer for a proxy
+// route. Connection pools stay isolated per proxy so requests never cross
+// accounts routed through different exits. Caller must hold clientsMu.
+func (d *Driver) profileLocked(spec proxySpec) (*http.Client, *websocket.Dialer) {
+	httpClient := d.httpClients[spec.key]
+	if httpClient == nil {
+		httpClient = cloneHTTPClientForProxy(d.cfg.HTTPClient, spec)
+		d.httpClients[spec.key] = httpClient
+	}
+	dialer := d.wsDialers[spec.key]
+	if dialer == nil {
+		dialer = cloneWSDialerForProxy(d.cfg.WSDialer, spec)
+		d.wsDialers[spec.key] = dialer
+	}
+	return httpClient, dialer
+}
+
+// clientFor returns the per-account protocol client, creating or rebuilding it
+// when the account's proxy route changes.
+func (d *Driver) clientFor(creds protocol.AccountCredentials) (*Client, error) {
+	spec, err := d.proxySpecFor(creds)
+	if err != nil {
+		return nil, err
+	}
+	d.clientsMu.Lock()
+	if client := d.clients[creds.ID]; client != nil && d.clientProxyKeys[creds.ID] == spec.key {
+		d.clientsMu.Unlock()
+		return client, nil
+	}
+	old := d.clients[creds.ID]
+	if old != nil {
+		delete(d.clients, creds.ID)
+		delete(d.clientProxyKeys, creds.ID)
+	}
+	httpClient, dialer := d.profileLocked(spec)
+	client := NewClientWithWSURL(d.cfg.SiteURL, httpClient, d.cfg.WSURL)
+	client.SetWSDialer(dialer)
+	d.clients[creds.ID] = client
+	d.clientProxyKeys[creds.ID] = spec.key
+	d.clientsMu.Unlock()
+	if old != nil {
+		old.invalidate()
+	}
+	return client, nil
 }
 
 // forgetAccount drops one account's client and its live gateway connection,
-// e.g. after the operator replaces the cookies.
+// e.g. after the operator replaces the cookies or changes the proxy.
 func (d *Driver) forgetAccount(accountID string) {
 	d.clientsMu.Lock()
 	client := d.clients[accountID]
 	delete(d.clients, accountID)
+	delete(d.clientProxyKeys, accountID)
 	d.clientsMu.Unlock()
 	if client != nil {
 		client.invalidate()
@@ -116,7 +174,7 @@ func (d *Driver) credentials(accountID string) (protocol.AccountCredentials, err
 	if len(account.Cookies) == 0 {
 		return protocol.AccountCredentials{}, errors.New("账号没有 Cookie")
 	}
-	return protocol.AccountCredentials{ID: account.ID, Cookies: account.Cookies, CookieExpiry: account.CookieExpiry, Version: account.CredentialsVersion}, nil
+	return protocol.AccountCredentials{ID: account.ID, Cookies: account.Cookies, CookieExpiry: account.CookieExpiry, Version: account.CredentialsVersion, ProxyMode: account.ProxyMode, ProxyURL: account.ProxyURL}, nil
 }
 
 func (d *Driver) persist(creds protocol.AccountCredentials, opErr error) {
@@ -177,10 +235,14 @@ func (d *Driver) Chat(ctx context.Context, request protocol.ChatRequest) (<-chan
 	if err != nil {
 		return nil, err
 	}
+	client, err := d.clientFor(creds)
+	if err != nil {
+		return nil, err
+	}
 	out := make(chan protocol.ChatEvent, 32)
 	go func() {
 		defer close(out)
-		stream, streamErr := d.clientFor(request.AccountID).ChatStream(ctx, creds.Cookies, request.Prompt, d.cfg.ChatTimeout)
+		stream, streamErr := client.ChatStream(ctx, creds.Cookies, request.Prompt, d.cfg.ChatTimeout)
 		if streamErr != nil {
 			d.persist(creds, streamErr)
 			select {
@@ -240,8 +302,12 @@ func (d *Driver) GenerateImage(ctx context.Context, request protocol.ImageReques
 	if err != nil {
 		return nil, err
 	}
+	client, err := d.clientFor(creds)
+	if err != nil {
+		return nil, err
+	}
 	prompt := protocol.BuildImagePrompt(request)
-	text, media, err := d.clientFor(creds.ID).ChatWithItems(ctx, creds.Cookies, prompt, items, true, d.cfg.ImageTimeout)
+	text, media, err := client.ChatWithItems(ctx, creds.Cookies, prompt, items, true, d.cfg.ImageTimeout)
 	d.persist(creds, err)
 	if err != nil {
 		return nil, err
@@ -272,8 +338,12 @@ func (d *Driver) CreateVideo(ctx context.Context, request protocol.VideoRequest)
 	if err != nil {
 		return nil, err
 	}
+	client, err := d.clientFor(creds)
+	if err != nil {
+		return nil, err
+	}
 	prompt := protocol.BuildVideoPrompt(request)
-	text, media, err := d.clientFor(creds.ID).ChatWithItems(ctx, creds.Cookies, prompt, items, true, d.cfg.VideoTimeout)
+	text, media, err := client.ChatWithItems(ctx, creds.Cookies, prompt, items, true, d.cfg.VideoTimeout)
 	d.persist(creds, err)
 	if err != nil {
 		return nil, err
@@ -289,12 +359,16 @@ func (d *Driver) CreateVideo(ctx context.Context, request protocol.VideoRequest)
 }
 
 func (d *Driver) pickMedia(ctx context.Context, creds protocol.AccountCredentials, media []MediaRef, text, expect string) (*protocol.ImageResult, error) {
+	client, err := d.clientFor(creds)
+	if err != nil {
+		return nil, err
+	}
 	var lastErr error
 	for _, ref := range media {
 		if ref.Kind != expect {
 			continue
 		}
-		path, mimeType, err := d.clientFor(creds.ID).DownloadToFile(ctx, creds.Cookies, ref, d.cfg.MediaDir, d.cfg.MaxMediaBytes)
+		path, mimeType, err := client.DownloadToFile(ctx, creds.Cookies, ref, d.cfg.MediaDir, d.cfg.MaxMediaBytes)
 		if err != nil {
 			lastErr = err
 			continue
@@ -322,11 +396,18 @@ func (d *Driver) GetVideoTask(context.Context, string) (*protocol.VideoTask, err
 }
 
 func (d *Driver) CheckSession(ctx context.Context, credentials protocol.AccountCredentials) (*protocol.Session, error) {
+	spec, err := d.proxySpecFor(credentials)
+	if err != nil {
+		return nil, err
+	}
+	d.clientsMu.Lock()
+	httpClient, _ := d.profileLocked(spec)
+	d.clientsMu.Unlock()
 	opts := SessionOptions{
 		BaseURL:      d.cfg.SiteURL,
 		Cookies:      credentials.Cookies,
 		CookieExpiry: credentials.CookieExpiry,
-		Client:       d.cfg.HTTPClient,
+		Client:       httpClient,
 	}
 	info, err := opts.requestJSON(ctx, http.MethodGet, "/api/session", nil)
 	if err != nil {
@@ -346,7 +427,11 @@ func (d *Driver) CheckSession(ctx context.Context, credentials protocol.AccountC
 // QueryQuota reads the subscription/usage snapshot through the settings server
 // action; no VM wake and no browser are involved.
 func (d *Driver) QueryQuota(ctx context.Context, credentials protocol.AccountCredentials) (*model.Quota, error) {
-	return d.clientFor(credentials.ID).QueryQuota(ctx, credentials)
+	client, err := d.clientFor(credentials)
+	if err != nil {
+		return nil, err
+	}
+	return client.QueryQuota(ctx, credentials)
 }
 
 func (d *Driver) Close() error {
@@ -356,6 +441,7 @@ func (d *Driver) Close() error {
 		clients = append(clients, client)
 	}
 	d.clients = map[string]*Client{}
+	d.clientProxyKeys = map[string]string{}
 	d.clientsMu.Unlock()
 	for _, client := range clients {
 		client.invalidate()

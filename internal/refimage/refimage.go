@@ -375,7 +375,14 @@ func isPublicIP(ip net.IP) bool {
 // and unsafe redirects. Media URLs supplied by upstream history are untrusted
 // input, so they use the same policy as reference images.
 func NewPublicHTTPClient(timeout time.Duration) *http.Client {
-	transport := &http.Transport{Proxy: nil, DialContext: publicDialContext}
+	return NewPublicHTTPClientWithProxy(timeout, nil)
+}
+
+// NewPublicHTTPClientWithProxy keeps the private-network/redirect guards while
+// routing requests through the caller's proxy function (nil means direct,
+// explicitly ignoring environment proxy variables).
+func NewPublicHTTPClientWithProxy(timeout time.Duration, proxy func(*http.Request) (*url.URL, error)) *http.Client {
+	transport := &http.Transport{Proxy: proxy, DialContext: publicDialContext}
 	return &http.Client{
 		Transport: transport,
 		Timeout:   timeout,

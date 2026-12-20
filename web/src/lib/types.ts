@@ -1,4 +1,5 @@
 export type AccountStatus = 'active' | 'disabled' | 'expired' | 'cooldown' | 'error' | 'unknown'
+export type ProxyMode = 'default' | 'direct' | 'custom'
 export type TaskStatus = 'queued' | 'running' | 'processing' | 'succeeded' | 'completed' | 'failed' | 'cancelled' | 'unknown'
 
 export interface Account {
@@ -8,6 +9,9 @@ export interface Account {
   essential_ok: boolean
   status: AccountStatus
   enabled: boolean
+  stop_on_weekly_exhausted: boolean
+  proxy_mode?: ProxyMode
+  proxy_url?: string
   created_at: number
   last_used?: number
   checked_at?: number

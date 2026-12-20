@@ -14,42 +14,46 @@ const (
 )
 
 type Account struct {
-	ID                 string            `json:"id"`
-	Label              string            `json:"label"`
-	Cookies            map[string]string `json:"cookies,omitempty"`
-	CookieExpiry       map[string]int64  `json:"cookies_exp,omitempty"`
-	CookieCount        int               `json:"cookie_count"`
-	EssentialOK        bool              `json:"essential_ok"`
-	Status             AccountStatus     `json:"status"`
-	Enabled            bool              `json:"enabled"`
-	CreatedAt          int64             `json:"created_at"`
-	LastUsed           int64             `json:"last_used,omitempty"`
-	LastChecked        int64             `json:"checked_at,omitempty"`
-	LastKeepalive      int64             `json:"last_keepalive,omitempty"`
-	UseCount           int               `json:"use_count"`
-	ExpiresAt          int64             `json:"expires_at,omitempty"`
-	ExpiryEstimated    bool              `json:"expires_estimated"`
-	LastError          string            `json:"last_error,omitempty"`
-	Note               string            `json:"note,omitempty"`
-	MaxConcurrency     int               `json:"max_concurrency"`
-	FailureCount       int               `json:"failure_count,omitempty"`
-	CooldownUntil      int64             `json:"cooldown_until,omitempty"`
-	CredentialsVersion int64             `json:"credentials_version,omitempty"`
-	Quota              *Quota            `json:"quota,omitempty"`
-	OK                 *bool             `json:"ok"`
-	SyncedAt           int64             `json:"synced_at,omitempty"`
+	ID                    string            `json:"id"`
+	Label                 string            `json:"label"`
+	Cookies               map[string]string `json:"cookies,omitempty"`
+	CookieExpiry          map[string]int64  `json:"cookies_exp,omitempty"`
+	CookieCount           int               `json:"cookie_count"`
+	EssentialOK           bool              `json:"essential_ok"`
+	Status                AccountStatus     `json:"status"`
+	Enabled               bool              `json:"enabled"`
+	StopOnWeeklyExhausted bool              `json:"stop_on_weekly_exhausted"`
+	ProxyMode             string            `json:"proxy_mode"`
+	ProxyURL              string            `json:"proxy_url,omitempty"`
+	CreatedAt             int64             `json:"created_at"`
+	LastUsed              int64             `json:"last_used,omitempty"`
+	LastChecked           int64             `json:"checked_at,omitempty"`
+	LastKeepalive         int64             `json:"last_keepalive,omitempty"`
+	UseCount              int               `json:"use_count"`
+	ExpiresAt             int64             `json:"expires_at,omitempty"`
+	ExpiryEstimated       bool              `json:"expires_estimated"`
+	LastError             string            `json:"last_error,omitempty"`
+	Note                  string            `json:"note,omitempty"`
+	MaxConcurrency        int               `json:"max_concurrency"`
+	FailureCount          int               `json:"failure_count,omitempty"`
+	CooldownUntil         int64             `json:"cooldown_until,omitempty"`
+	CredentialsVersion    int64             `json:"credentials_version,omitempty"`
+	Quota                 *Quota            `json:"quota,omitempty"`
+	OK                    *bool             `json:"ok"`
+	SyncedAt              int64             `json:"synced_at,omitempty"`
 }
 
 type Quota struct {
-	Found         bool     `json:"found"`
-	Plan          string   `json:"plan,omitempty"`
-	WeeklyReset   string   `json:"weekly_reset,omitempty"`
-	WeeklyUsedPct float64  `json:"weekly_used_pct"`
-	ExtraUsedPct  *float64 `json:"extra_used_pct,omitempty"`
-	ExtraLeft     string   `json:"extra_left,omitempty"`
-	ExtraExpires  string   `json:"extra_expires,omitempty"`
-	CheckedAt     int64    `json:"checked_at,omitempty"`
-	Error         string   `json:"error,omitempty"`
+	Found          bool     `json:"found"`
+	Plan           string   `json:"plan,omitempty"`
+	WeeklyReset    string   `json:"weekly_reset,omitempty"`
+	WeeklyResetsAt int64    `json:"weekly_resets_at,omitempty"`
+	WeeklyUsedPct  float64  `json:"weekly_used_pct"`
+	ExtraUsedPct   *float64 `json:"extra_used_pct,omitempty"`
+	ExtraLeft      string   `json:"extra_left,omitempty"`
+	ExtraExpires   string   `json:"extra_expires,omitempty"`
+	CheckedAt      int64    `json:"checked_at,omitempty"`
+	Error          string   `json:"error,omitempty"`
 }
 
 type TaskStatus string

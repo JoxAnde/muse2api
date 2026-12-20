@@ -5,7 +5,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ArrowLeft, Clock3, KeyRound, Pencil, Plus, RefreshCw, ShieldCheck, Trash2, UserCheck, UserX, Users } from 'lucide-react'
 import { api, json } from '../lib/api'
-import type { Account, AccountStatus } from '../lib/types'
+import type { Account, AccountStatus, ProxyMode } from '../lib/types'
 import { accountStatusText, fullDate } from '../lib/format'
 import { listKeyDown, useMediaQuery } from '../lib/hooks'
 import { Badge, Button, CopyButton, Empty, ErrorState, Field, InlineError, Input, Loading, PageHeader, RefreshError, SearchField, Select, SuccessMessage } from '../components/UI'
@@ -113,6 +113,11 @@ export default function Accounts({ initialSearch = '', initialStatus = '', initi
   }
   const bulk = (operation: string) => action.mutate({ path: '/admin/accounts/bulk', body: { ids: [...selectedIds], action: operation } }, { onSuccess: () => setSelectedIds(new Set()) })
   const toggleEnabled = (account: Account) => action.mutate({ path: `/admin/accounts/${account.id}`, method: 'PATCH', body: { enabled: !account.enabled } })
+  const toggleStopOnWeekly = (account: Account) => action.mutate({ path: `/admin/accounts/${account.id}`, method: 'PATCH', body: { stop_on_weekly_exhausted: !account.stop_on_weekly_exhausted } })
+  const saveProxy = (account: Account, proxy_mode: ProxyMode, proxy_url: string) => {
+    setMessage(''); setErrorMessage('')
+    action.mutate({ path: `/admin/accounts/${account.id}`, method: 'PATCH', body: { proxy_mode, proxy_url } }, { onSuccess: () => setMessage('代理设置已保存') })
+  }
   const deleteAccount = (account: Account) => action.mutate({ path: `/admin/accounts/${account.id}`, method: 'DELETE' }, {
     onSuccess: () => {
       setRemove(undefined)
@@ -174,7 +179,7 @@ export default function Accounts({ initialSearch = '', initialStatus = '', initi
       {accounts.length > 0 && !loadError && <>
         {isMobile && active && <button className="detail-scrim" aria-label="关闭账号详情" onClick={() => setSelectedId(undefined)} />}
         <section className={`inspector-pane account-detail ${active ? 'open' : ''}`} aria-label="账号详情">
-          {active ? <AccountInspector account={active} busy={action.isPending} onTest={testAccount} onQuota={refreshQuota} onReauth={account => { setMessage(''); setErrorMessage(''); setReauth(account) }} onEdit={setEdit} onToggle={toggleEnabled} onRemove={setRemove} onClose={() => setSelectedId(undefined)} /> : <div className="inline-empty"><Users size={17} />选择一个账号查看额度、会话和操作。</div>}
+          {active ? <AccountInspector account={active} busy={action.isPending} onTest={testAccount} onQuota={refreshQuota} onReauth={account => { setMessage(''); setErrorMessage(''); setReauth(account) }} onEdit={setEdit} onToggle={toggleEnabled} onToggleStop={toggleStopOnWeekly} onSaveProxy={saveProxy} onRemove={setRemove} onClose={() => setSelectedId(undefined)} /> : <div className="inline-empty"><Users size={17} />选择一个账号查看额度、会话和操作。</div>}
         </section>
       </>}
     </section>
@@ -193,12 +198,12 @@ export default function Accounts({ initialSearch = '', initialStatus = '', initi
       setMessage('凭据已更新，后台正在检测并刷新额度')
       setAutoCheckIds(new Set([reauth.id]))
     }} />
-    <Modal open={Boolean(edit)} onOpenChange={() => setEdit(undefined)} title="编辑账号" description={edit?.id}>{edit && <form className="form-stack" onSubmit={event => { event.preventDefault(); const form = new FormData(event.currentTarget); action.mutate({ path: `/admin/accounts/${edit.id}`, method: 'PATCH', body: { label: form.get('label'), max_concurrency: Number(form.get('max_concurrency')) } }, { onSuccess: () => setEdit(undefined) }) }}><Field label="账号标签"><Input name="label" required maxLength={80} defaultValue={edit.label} /></Field><Field label="并发上限"><Input name="max_concurrency" type="number" min={1} max={32} defaultValue={edit.max_concurrency} /></Field><div className="dialog-actions"><Button type="button" variant="secondary" onClick={() => setEdit(undefined)}>取消</Button><Button disabled={action.isPending}>保存</Button></div></form>}</Modal>
+    <AccountEditDialog account={edit} busy={action.isPending} onClose={() => setEdit(undefined)} onSubmit={(id, body) => action.mutate({ path: `/admin/accounts/${id}`, method: 'PATCH', body }, { onSuccess: () => { setEdit(undefined); setMessage('账号已更新') } })} />
     <Confirm open={Boolean(remove)} onOpenChange={() => setRemove(undefined)} title={`删除账号「${remove?.label}」？`} description="永久删除账号及加密凭据，任务与媒体保留。" busy={action.isPending} onConfirm={() => remove && deleteAccount(remove)} />
   </div>
 }
 
-function AccountInspector({ account, busy, onTest, onQuota, onReauth, onEdit, onToggle, onRemove, onClose }: { account: Account; busy: boolean; onTest: (account: Account) => void; onQuota: (account: Account) => void; onReauth: (account: Account) => void; onEdit: (account: Account) => void; onToggle: (account: Account) => void; onRemove: (account: Account) => void; onClose: () => void }) {
+function AccountInspector({ account, busy, onTest, onQuota, onReauth, onEdit, onToggle, onToggleStop, onSaveProxy, onRemove, onClose }: { account: Account; busy: boolean; onTest: (account: Account) => void; onQuota: (account: Account) => void; onReauth: (account: Account) => void; onEdit: (account: Account) => void; onToggle: (account: Account) => void; onToggleStop: (account: Account) => void; onSaveProxy: (account: Account, mode: ProxyMode, url: string) => void; onRemove: (account: Account) => void; onClose: () => void }) {
   const weeklyUsed = typeof account.quota?.weekly_used_pct === 'number' ? clampPct(account.quota.weekly_used_pct) : undefined
   const weeklyRemaining = weeklyUsed === undefined ? undefined : 100 - weeklyUsed
   const extraUsed = typeof account.quota?.extra_used_pct === 'number' ? clampPct(account.quota.extra_used_pct) : undefined
@@ -252,6 +257,11 @@ function AccountInspector({ account, busy, onTest, onQuota, onReauth, onEdit, on
 
       <section className="detail-section">
         <div className="detail-section-title"><span>会话与调度</span><ShieldCheck size={13} /></div>
+        <label className="switch-row" style={{ marginBottom: 14 }}>
+          <span><strong>周额度用尽后自动停号</strong></span>
+          <input type="checkbox" aria-label="周额度用尽后自动停号" checked={Boolean(account.stop_on_weekly_exhausted)} onChange={() => onToggleStop(account)} disabled={busy} />
+        </label>
+        <ProxyControl account={account} busy={busy} onSave={(mode, url) => onSaveProxy(account, mode, url)} />
         <div className="detail-grid">
           <Detail label="调度状态" value={account.enabled ? '已启用' : '已禁用'} />
           <Detail label="并发上限" value={`${account.max_concurrency} 个任务`} />
@@ -301,6 +311,62 @@ function AccountDialog({ open, onOpenChange, onSubmit, account }: { open: boolea
   const { register, handleSubmit, reset, formState: { errors, isSubmitting } } = useForm<AccountForm>({ resolver: zodResolver(accountSchema), defaultValues: { label: '', cookie_header: '' } })
   const submit = handleSubmit(async value => { setServerError(''); try { await onSubmit(value); reset() } catch (err) { setServerError(err instanceof Error ? err.message : '提交失败') } })
   return <Modal open={open} onOpenChange={onOpenChange} title={account ? '更新凭据' : '添加账号'} description={account ? '粘贴新的 Cookie Header 或 JSON，后台会自动检测。' : '从已登录的 Muse 浏览器会话导入 Cookie。'}><form className="form-stack" onSubmit={submit}><Field label="账号标签"><Input placeholder="例如：主账号" {...register('label')} /></Field><Field label="Cookie Header 或 JSON" error={errors.cookie_header?.message}><textarea className="input textarea credential-input" rows={6} placeholder="hatch_sess=…; hatch_vml=…" autoComplete="off" spellCheck={false} {...register('cookie_header')} /></Field>{serverError && <InlineError>{serverError}</InlineError>}<div className="dialog-actions"><Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>取消</Button><Button disabled={isSubmitting}>{isSubmitting ? '提交中…' : account ? '更新' : '导入'}</Button></div></form></Modal>
+}
+
+function ProxyControl({ account, busy, onSave }: { account: Account; busy: boolean; onSave: (mode: ProxyMode, url: string) => void }) {
+  const savedMode = account.proxy_mode ?? 'default'
+  const savedURL = account.proxy_url ?? ''
+  const [mode, setMode] = useState<ProxyMode>(savedMode)
+  const [url, setUrl] = useState(savedURL)
+  useEffect(() => { setMode(savedMode); setUrl(savedURL) }, [account.id, savedMode, savedURL])
+  const dirty = mode !== savedMode || (mode === 'custom' && url !== savedURL)
+  const invalid = mode === 'custom' && !url.trim()
+  return <div className="proxy-control" style={{ marginBottom: 14 }}>
+    <Field label="上游代理" hint={mode === 'default' ? '跟随全局默认代理' : mode === 'direct' ? '不使用任何代理，直接连接上游' : '支持 http/https/socks5，可填写 user:pass@host:port'}>
+      <Select aria-label="代理模式" value={mode} onChange={event => setMode(event.target.value as ProxyMode)} disabled={busy}>
+        <option value="default">跟随默认</option>
+        <option value="direct">直连</option>
+        <option value="custom">自定义代理</option>
+      </Select>
+    </Field>
+    {mode === 'custom' && <Field label="代理 URL">
+      <Input aria-label="代理 URL" value={url} onChange={event => setUrl(event.target.value)} placeholder="http://user:pass@host:port 或 socks5://host:port" autoComplete="off" spellCheck={false} disabled={busy} />
+    </Field>}
+    <div className="proxy-actions" style={{ marginTop: 8 }}>
+      <Button type="button" size="sm" variant="secondary" disabled={busy || !dirty || invalid} onClick={() => onSave(mode, mode === 'custom' ? url.trim() : '')}>保存代理</Button>
+    </div>
+  </div>
+}
+
+function AccountEditDialog({ account, busy, onClose, onSubmit }: { account?: Account; busy: boolean; onClose: () => void; onSubmit: (id: string, body: { label: string; max_concurrency: number; stop_on_weekly_exhausted: boolean; proxy_mode: ProxyMode; proxy_url: string }) => void }) {
+  const [mode, setMode] = useState<ProxyMode>(account?.proxy_mode ?? 'default')
+  useEffect(() => { setMode(account?.proxy_mode ?? 'default') }, [account])
+  return <Modal open={Boolean(account)} onOpenChange={onClose} title="编辑账号" description={account?.id}>
+    {account && <form className="form-stack" onSubmit={event => {
+      event.preventDefault()
+      const form = new FormData(event.currentTarget)
+      onSubmit(account.id, {
+        label: String(form.get('label') ?? ''),
+        max_concurrency: Number(form.get('max_concurrency')),
+        stop_on_weekly_exhausted: form.get('stop_on_weekly_exhausted') === 'on',
+        proxy_mode: mode,
+        proxy_url: mode === 'custom' ? String(form.get('proxy_url') ?? '').trim() : '',
+      })
+    }}>
+      <Field label="账号标签"><Input name="label" required maxLength={80} defaultValue={account.label} /></Field>
+      <Field label="并发上限"><Input name="max_concurrency" type="number" min={1} max={32} defaultValue={account.max_concurrency} /></Field>
+      <label className="switch-row"><strong>周额度用尽后自动停号</strong><input type="checkbox" name="stop_on_weekly_exhausted" aria-label="周额度用尽后自动停号" defaultChecked={Boolean(account.stop_on_weekly_exhausted)} /></label>
+      <Field label="上游代理">
+        <Select name="proxy_mode" aria-label="编辑代理模式" value={mode} onChange={event => setMode(event.target.value as ProxyMode)}>
+          <option value="default">跟随默认</option>
+          <option value="direct">直连</option>
+          <option value="custom">自定义代理</option>
+        </Select>
+      </Field>
+      {mode === 'custom' && <Field label="代理 URL"><Input name="proxy_url" aria-label="编辑代理 URL" defaultValue={account.proxy_url ?? ''} placeholder="http://user:pass@host:port" required autoComplete="off" spellCheck={false} /></Field>}
+      <div className="dialog-actions"><Button type="button" variant="secondary" onClick={onClose}>取消</Button><Button disabled={busy}>保存</Button></div>
+    </form>}
+  </Modal>
 }
 
 function Detail({ label, value }: { label: string; value: string }) { return <div><span className="detail-label">{label}</span><div className="detail-value">{value}</div></div> }

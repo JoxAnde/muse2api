@@ -565,3 +565,136 @@ func TestStoreScaleTenAccountsThousandTasks(t *testing.T) {
 		t.Fatalf("unexpected counts: %+v", counts)
 	}
 }
+
+func TestAccountsWeeklyStopMigrationDefaultsFalse(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "muse2api.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE accounts (
+  id TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  status TEXT NOT NULL,
+  enabled INTEGER NOT NULL,
+  essential_ok INTEGER NOT NULL,
+  cookie_count INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  last_used INTEGER NOT NULL DEFAULT 0,
+  last_checked INTEGER NOT NULL DEFAULT 0,
+  last_keepalive INTEGER NOT NULL DEFAULT 0,
+  use_count INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER NOT NULL DEFAULT 0,
+  expiry_estimated INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  max_concurrency INTEGER NOT NULL DEFAULT 1,
+  failure_count INTEGER NOT NULL DEFAULT 0,
+  cooldown_until INTEGER NOT NULL DEFAULT 0,
+  credentials_version INTEGER NOT NULL DEFAULT 0,
+  quota_json TEXT NOT NULL DEFAULT '',
+  ok INTEGER,
+  synced_at INTEGER NOT NULL DEFAULT 0
+)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO accounts(id, label, status, enabled, essential_ok, cookie_count, created_at)
+VALUES ('old', 'old', 'active', 1, 1, 0, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := openTest(t, dir, testKey(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetAccount("old")
+	if err != nil {
+		t.Fatalf("old account unreadable after migration: %v", err)
+	}
+	if got.StopOnWeeklyExhausted {
+		t.Fatal("migrated account stop_on_weekly_exhausted should default false")
+	}
+	if _, err := s.UpdateAccount("old", func(a *model.Account) error {
+		a.StopOnWeeklyExhausted = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := openTest(t, dir, testKey(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = s2.GetAccount("old")
+	if err != nil || !got.StopOnWeeklyExhausted {
+		t.Fatalf("weekly stop toggle did not persist: %+v err=%v", got, err)
+	}
+}
+
+func TestAccountProxyColumnsMigrationDefaultsToFollowDefault(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "muse2api.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Pre-proxy accounts schema.
+	if _, err := db.Exec(`CREATE TABLE accounts (
+  id TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  status TEXT NOT NULL,
+  enabled INTEGER NOT NULL,
+  stop_on_weekly_exhausted INTEGER NOT NULL DEFAULT 0,
+  essential_ok INTEGER NOT NULL,
+  cookie_count INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  last_used INTEGER NOT NULL DEFAULT 0,
+  last_checked INTEGER NOT NULL DEFAULT 0,
+  last_keepalive INTEGER NOT NULL DEFAULT 0,
+  use_count INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER NOT NULL DEFAULT 0,
+  expiry_estimated INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  max_concurrency INTEGER NOT NULL DEFAULT 1,
+  failure_count INTEGER NOT NULL DEFAULT 0,
+  cooldown_until INTEGER NOT NULL DEFAULT 0,
+  credentials_version INTEGER NOT NULL DEFAULT 0,
+  quota_json TEXT NOT NULL DEFAULT '',
+  ok INTEGER,
+  synced_at INTEGER NOT NULL DEFAULT 0
+)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO accounts(id, label, status, enabled, essential_ok, cookie_count, created_at)
+VALUES ('old', 'old', 'active', 1, 1, 0, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := openTest(t, dir, testKey(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetAccount("old")
+	if err != nil {
+		t.Fatalf("legacy account unreadable after migration: %v", err)
+	}
+	if got.ProxyMode != model.ProxyModeDefault || got.ProxyURL != "" {
+		t.Fatalf("migrated proxy defaults mode=%q url=%q", got.ProxyMode, got.ProxyURL)
+	}
+	if _, err := s.UpdateAccount("old", func(a *model.Account) error {
+		a.ProxyMode = model.ProxyModeCustom
+		a.ProxyURL = "socks5://user:pass@127.0.0.1:1080"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.GetAccount("old")
+	if err != nil || got.ProxyMode != model.ProxyModeCustom || got.ProxyURL != "socks5://user:pass@127.0.0.1:1080" {
+		t.Fatalf("custom proxy round trip: %+v %v", got, err)
+	}
+}

@@ -83,8 +83,35 @@ func NewPoolWithLimits(store *storage.Store, globalLimit int, limits map[Class]i
 	return p
 }
 
+// weeklyQuotaExhausted reports whether an account has opted into weekly quota
+// auto-stop and its synced weekly quota is used up. Unknown/unsynced quota fails open so a
+// missing quota snapshot never silently removes a working account. Once the
+// upstream reset timestamp has passed, the old snapshot is stale and the
+// account becomes eligible again until the next quota sync. This state is
+// derived, never written to Enabled: manually disabled accounts stay disabled
+// and are only re-enabled by an operator.
+func weeklyQuotaExhausted(a model.Account, now int64) bool {
+	if !a.StopOnWeeklyExhausted {
+		return false
+	}
+	q := a.Quota
+	if q == nil || !q.Found {
+		return false
+	}
+	if q.WeeklyUsedPct < 100 {
+		return false
+	}
+	if q.WeeklyResetsAt > 0 && now >= q.WeeklyResetsAt {
+		return false
+	}
+	return true
+}
+
 func eligibleAccount(a model.Account, now int64) bool {
 	if !a.Enabled || !a.EssentialOK {
+		return false
+	}
+	if weeklyQuotaExhausted(a, now) {
 		return false
 	}
 	if a.CooldownUntil > now {
@@ -177,7 +204,8 @@ func (p *Pool) AcquireFor(ctx context.Context, class Class) (*Lease, error) {
 				account := slot.account
 				if account.Enabled && account.EssentialOK && account.Status != model.AccountDisabled &&
 					account.Status != model.AccountExpired && account.Status != model.AccountError &&
-					(account.ExpiresAt == 0 || account.ExpiresAt > now) {
+					(account.ExpiresAt == 0 || account.ExpiresAt > now) &&
+					!weeklyQuotaExhausted(account, now) {
 					potential = true
 				}
 				if !eligibleAccount(account, now) {
